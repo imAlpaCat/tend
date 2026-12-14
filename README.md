@@ -27,6 +27,12 @@
 curl -fsSL https://raw.githubusercontent.com/imAlpaCat/tend/main/scripts/install.sh | sh
 ```
 
+If `github.com` is blocked or slow (e.g. China mainland cloud instances such as Aliyun PAI DSW), use a mirror prefix:
+
+```sh
+curl -fsSL https://gh-proxy.org/https://raw.githubusercontent.com/imAlpaCat/tend/main/scripts/install.sh | TEND_GITHUB_MIRROR=https://gh-proxy.org/ sh
+```
+
 ### Build from source
 
 ```sh

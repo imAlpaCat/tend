@@ -70,8 +70,8 @@ pub fn self_update(paths: &AppPaths, target_version: Option<&str>) -> Result<()>
 
     let archive_name = format!("tend-{tag}-{target}.tar.gz");
     let base_url = format!("https://github.com/{REPO_SLUG}/releases/download/{tag}");
-    let archive_url = format!("{base_url}/{archive_name}");
-    let sums_url = format!("{base_url}/SHA256SUMS.txt");
+    let archive_url = wrap_mirror_url(&format!("{base_url}/{archive_name}"));
+    let sums_url = wrap_mirror_url(&format!("{base_url}/SHA256SUMS.txt"));
 
     let staging = exe_dir.join(format!(".tend-update-{}", std::process::id()));
     fs::create_dir_all(&staging)
@@ -255,36 +255,95 @@ pub fn parse_sha256_for_asset(sums_content: &str, filename: &str) -> Option<Stri
     None
 }
 
+fn wrap_mirror_url(url: &str) -> String {
+    if let Ok(mirror) = env::var("TEND_GITHUB_MIRROR") {
+        let trimmed = mirror.trim();
+        if !trimmed.is_empty() {
+            return if trimmed.ends_with('/') {
+                format!("{trimmed}{url}")
+            } else {
+                format!("{trimmed}/{url}")
+            };
+        }
+    }
+    url.to_string()
+}
+
 fn fetch_latest_tag() -> Result<String> {
-    let api_url = format!("https://api.github.com/repos/{REPO_SLUG}/releases/latest");
+    let has_mirror = env::var("TEND_GITHUB_MIRROR")
+        .map(|s| !s.trim().is_empty())
+        .unwrap_or(false);
+
+    if !has_mirror {
+        let api_url = format!("https://api.github.com/repos/{REPO_SLUG}/releases/latest");
+        if let Ok(output) = Command::new("curl")
+            .args([
+                "-fsSL",
+                "--connect-timeout",
+                "10",
+                "--max-time",
+                "15",
+                "-H",
+                "Accept: application/vnd.github+json",
+                &api_url,
+            ])
+            .output()
+            && output.status.success()
+            && let Ok(val) = serde_json::from_slice::<serde_json::Value>(&output.stdout)
+            && let Some(tag) = val["tag_name"].as_str()
+        {
+            return Ok(tag.to_string());
+        }
+    }
+
+    // Mirror-friendly fallback: parse latest version from Cargo.toml on main.
+    let cargo_url = wrap_mirror_url(&format!(
+        "https://raw.githubusercontent.com/{REPO_SLUG}/main/Cargo.toml"
+    ));
     let output = Command::new("curl")
         .args([
             "-fsSL",
-            "--max-time",
+            "--retry",
+            "2",
+            "--connect-timeout",
             "15",
-            "-H",
-            "Accept: application/vnd.github+json",
-            &api_url,
+            "--max-time",
+            "30",
+            &cargo_url,
         ])
         .output()
-        .context("failed to query GitHub Releases via curl")?;
+        .context("failed to query latest version via curl")?;
     if !output.status.success() {
         bail!(
-            "failed to fetch latest release metadata from {api_url}: {}",
+            "failed to resolve latest release (set TEND_GITHUB_MIRROR=https://gh-proxy.org/ if github.com is blocked): {}",
             String::from_utf8_lossy(&output.stderr).trim()
         );
     }
-    let val: serde_json::Value = serde_json::from_slice(&output.stdout)?;
-    val["tag_name"]
-        .as_str()
-        .map(ToString::to_string)
-        .context("GitHub release metadata missing tag_name (has a release been published yet?)")
+    let body = String::from_utf8_lossy(&output.stdout);
+    for line in body.lines() {
+        let trimmed = line.trim();
+        if let Some(rest) = trimmed.strip_prefix("version")
+            && let Some((_, rhs)) = rest.split_once('=')
+        {
+            let ver = rhs.trim().trim_matches('"');
+            if !ver.is_empty() {
+                return Ok(format!("v{ver}"));
+            }
+        }
+    }
+    bail!("could not parse package version from {cargo_url}")
 }
 
 fn curl_download(url: &str, dest: &Path) -> Result<()> {
     let status = Command::new("curl")
         .args([
             "-fsSL",
+            "--retry",
+            "3",
+            "--retry-delay",
+            "2",
+            "--connect-timeout",
+            "15",
             "--max-time",
             "60",
             "-o",

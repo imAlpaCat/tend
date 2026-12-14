@@ -2,14 +2,19 @@
 # POSIX-compliant installer for tend (https://github.com/imAlpaCat/tend)
 # Usage:
 #   curl -fsSL https://raw.githubusercontent.com/imAlpaCat/tend/main/scripts/install.sh | sh
+# China / restricted network mirror usage:
+#   curl -fsSL https://gh-proxy.org/https://raw.githubusercontent.com/imAlpaCat/tend/main/scripts/install.sh | TEND_GITHUB_MIRROR=https://gh-proxy.org/ sh
 # Optional env vars:
-#   TEND_VERSION=v0.1.0   Install a specific tag instead of latest
-#   TEND_INSTALL_DIR=...  Override install directory (default: ~/.local/bin)
+#   TEND_VERSION=v0.1.0            Install a specific tag instead of latest
+#   TEND_INSTALL_DIR=~/.local/bin  Override install directory
+#   TEND_GITHUB_MIRROR=https://... Prefix mirror URL for github.com / raw.githubusercontent.com
 
 set -eu
 
 REPO="imAlpaCat/tend"
+DEFAULT_VERSION="v0.1.0"
 INSTALL_DIR="${TEND_INSTALL_DIR:-${HOME}/.local/bin}"
+MIRROR="${TEND_GITHUB_MIRROR:-}"
 
 say() {
     printf '%s\n' "$*"
@@ -22,6 +27,22 @@ err() {
 
 need_cmd() {
     command -v "$1" >/dev/null 2>&1 || err "required command not found: $1"
+}
+
+wrap_url() {
+    url="$1"
+    if [ -n "$MIRROR" ]; then
+        case "$MIRROR" in
+            */) printf '%s%s' "$MIRROR" "$url" ;;
+            *)  printf '%s/%s' "$MIRROR" "$url" ;;
+        esac
+    else
+        printf '%s' "$url"
+    fi
+}
+
+curl_fetch() {
+    curl -fsSL --retry 3 --retry-delay 2 --connect-timeout 15 --max-time 60 "$@"
 }
 
 detect_target() {
@@ -48,12 +69,31 @@ detect_target() {
 }
 
 fetch_latest_tag() {
-    url="https://api.github.com/repos/${REPO}/releases/latest"
-    tag="$(curl -fsSL -H 'Accept: application/vnd.github+json' "$url" \
-        | sed -n 's/.*"tag_name"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' \
-        | head -n 1)"
-    [ -n "$tag" ] || err "failed to resolve latest release tag from ${url}"
-    printf '%s' "$tag"
+    # 1. When direct access is available, query GitHub Releases API.
+    if [ -z "$MIRROR" ]; then
+        tag="$(curl -fsSL --connect-timeout 8 --max-time 15 \
+            -H 'Accept: application/vnd.github+json' \
+            "https://api.github.com/repos/${REPO}/releases/latest" 2>/dev/null \
+            | sed -n 's/.*"tag_name"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' \
+            | head -n 1 || true)"
+        if [ -n "$tag" ]; then
+            printf '%s' "$tag"
+            return 0
+        fi
+    fi
+
+    # 2. Mirror-friendly fallback: read package version from Cargo.toml on main.
+    cargo_url="$(wrap_url "https://raw.githubusercontent.com/${REPO}/main/Cargo.toml")"
+    ver="$(curl_fetch "$cargo_url" 2>/dev/null \
+        | sed -n 's/^version[[:space:]]*=[[:space:]]*"\([^"]*\)".*/\1/p' \
+        | head -n 1 || true)"
+    if [ -n "$ver" ]; then
+        printf 'v%s' "$ver"
+        return 0
+    fi
+
+    # 3. Last-resort built-in fallback.
+    printf '%s' "$DEFAULT_VERSION"
 }
 
 main() {
@@ -70,13 +110,21 @@ main() {
 
     archive="tend-${tag}-${target}.tar.gz"
     base_url="https://github.com/${REPO}/releases/download/${tag}"
+    archive_url="$(wrap_url "${base_url}/${archive}")"
+    sums_url="$(wrap_url "${base_url}/SHA256SUMS.txt")"
 
     tmpdir="$(mktemp -d)"
     trap 'rm -rf "$tmpdir"' EXIT INT TERM
 
     say "Installing tend ${tag} (${target})..."
-    curl -fsSL "${base_url}/${archive}" -o "${tmpdir}/${archive}"
-    curl -fsSL "${base_url}/SHA256SUMS.txt" -o "${tmpdir}/SHA256SUMS.txt"
+    if ! curl_fetch "$archive_url" -o "${tmpdir}/${archive}"; then
+        err "failed to download ${archive_url}
+hint: if github.com is unreachable from this network, retry with a mirror or proxy:
+  TEND_GITHUB_MIRROR=https://gh-proxy.org/ sh install.sh"
+    fi
+    if ! curl_fetch "$sums_url" -o "${tmpdir}/SHA256SUMS.txt"; then
+        err "failed to download ${sums_url}"
+    fi
 
     expected="$(awk -v f="$archive" '$2 == f || $2 == "*" f { print $1; exit }' "${tmpdir}/SHA256SUMS.txt")"
     [ -n "$expected" ] || err "SHA256SUMS.txt does not contain ${archive}"
@@ -91,7 +139,7 @@ main() {
     chmod 0755 "$bin_path"
     mv "$bin_path" "${INSTALL_DIR}/tend"
 
-    say "Installed tend to ${INSTALL_DIR}/tend"
+    say "Installed tend ${tag} to ${INSTALL_DIR}/tend"
     case ":${PATH}:" in
         *":${INSTALL_DIR}:"*)
             say "Run 'tend' to start and attach, or 'tend doctor' to verify your environment."

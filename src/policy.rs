@@ -34,6 +34,7 @@ pub struct PolicyEngine {
     state: DaemonState,
     paused_until_unix: Option<i64>,
     below_threshold_secs: u64,
+    above_threshold_secs: u64,
     idle_elapsed_secs: u64,
     active_pulse: Option<(PulseKind, i64)>,
     last_pulse_unix: Option<i64>,
@@ -52,6 +53,7 @@ impl PolicyEngine {
             state: DaemonState::Active,
             paused_until_unix: None,
             below_threshold_secs: 0,
+            above_threshold_secs: 0,
             idle_elapsed_secs: 0,
             active_pulse: None,
             last_pulse_unix: None,
@@ -218,6 +220,7 @@ impl PolicyEngine {
         let (is_idle, _cpu_i, _mem_i, _gpu_i) = self.eval_thresholds(metrics);
 
         if is_idle {
+            self.above_threshold_secs = 0;
             self.below_threshold_secs = self.below_threshold_secs.saturating_add(dt_secs);
             if self.below_threshold_secs >= self.config.idle_policy.debounce_secs {
                 let prev_idle = self.idle_elapsed_secs;
@@ -291,23 +294,35 @@ impl PolicyEngine {
                     }
                 }
             }
+        } else if self.idle_elapsed_secs > 0 {
+            // Asymmetric conservative debounce: require sustained activity (>= active_reset_secs)
+            // before clearing accumulated idle time, so brief spikes (e.g. a 5s command) never
+            // cause tend to underestimate the platform's idle timer.
+            self.above_threshold_secs = self.above_threshold_secs.saturating_add(dt_secs);
+            if self.above_threshold_secs >= self.config.idle_policy.active_reset_secs {
+                self.below_threshold_secs = 0;
+                self.above_threshold_secs = 0;
+                self.idle_elapsed_secs = 0;
+                if self.state != DaemonState::Paused {
+                    self.state = DaemonState::Active;
+                    history.record_event(DecisionEvent {
+                        timestamp_unix: now_unix,
+                        state: DaemonState::Active,
+                        summary: format!(
+                            "Sustained workload confirmed for {}s (CPU {:.1}%, MEM {:.1}%, GPU {:.1}%); idle timer reset",
+                            self.config.idle_policy.active_reset_secs,
+                            metrics.cpu_pct,
+                            metrics.mem_pct,
+                            metrics.max_gpu_util_pct()
+                        ),
+                    });
+                }
+            }
         } else {
-            let was_idle = self.idle_elapsed_secs > 0;
             self.below_threshold_secs = 0;
-            self.idle_elapsed_secs = 0;
-            if self.state != DaemonState::Paused && (was_idle || self.state != DaemonState::Active)
-            {
+            self.above_threshold_secs = 0;
+            if self.state != DaemonState::Paused && self.state != DaemonState::Active {
                 self.state = DaemonState::Active;
-                history.record_event(DecisionEvent {
-                    timestamp_unix: now_unix,
-                    state: DaemonState::Active,
-                    summary: format!(
-                        "Workload detected (CPU {:.1}%, MEM {:.1}%, GPU {:.1}%); idle timer reset",
-                        metrics.cpu_pct,
-                        metrics.mem_pct,
-                        metrics.max_gpu_util_pct()
-                    ),
-                });
             }
         }
 
@@ -332,16 +347,36 @@ impl PolicyEngine {
         self.last_pulse_unix = Some(now_unix);
         self.last_pulse_duration_secs = Some(elapsed_secs);
         self.last_pulse_result = Some(detail.to_string());
-        self.below_threshold_secs = 0;
-        self.idle_elapsed_secs = 0;
-        if self.state != DaemonState::Paused {
-            self.state = DaemonState::Active;
+
+        let min_effective = (self.config.guard.pulse_duration_secs / 2).max(1);
+        let reset_ok = elapsed_secs >= min_effective;
+        if reset_ok {
+            self.below_threshold_secs = 0;
+            self.above_threshold_secs = 0;
+            self.idle_elapsed_secs = 0;
+            if self.state != DaemonState::Paused {
+                self.state = DaemonState::Active;
+            }
+        } else if self.state != DaemonState::Paused {
+            self.state = if self.idle_elapsed_secs >= self.warn_at_secs() {
+                DaemonState::AtRisk
+            } else if self.idle_elapsed_secs > 0 {
+                DaemonState::IdleWatch
+            } else {
+                DaemonState::Active
+            };
         }
+
+        let suffix = if reset_ok {
+            "idle window reset"
+        } else {
+            "ended too early; idle timer preserved"
+        };
         history.record_event(DecisionEvent {
             timestamp_unix: now_unix,
             state: self.state,
             summary: format!(
-                "Pulse #{} ({kind_name}) finished in {elapsed_secs}s: {detail}; idle window reset",
+                "Pulse #{} ({kind_name}) finished in {elapsed_secs}s: {detail}; {suffix}",
                 self.total_pulses
             ),
         });
@@ -354,15 +389,23 @@ impl PolicyEngine {
         self.last_pulse_unix = Some(now_unix);
         self.last_pulse_duration_secs = Some(elapsed);
         self.last_pulse_result = Some(format!("yielded ({reason})"));
-        self.below_threshold_secs = 0;
-        self.idle_elapsed_secs = 0;
+        // Preserve idle_elapsed_secs on yield; real sustained workload (>= active_reset_secs)
+        // will cleanly reset it, while brief bursts will not cause missed protection.
         if self.state != DaemonState::Paused {
-            self.state = DaemonState::Active;
+            self.state = if self.idle_elapsed_secs >= self.warn_at_secs() {
+                DaemonState::AtRisk
+            } else if self.idle_elapsed_secs > 0 {
+                DaemonState::IdleWatch
+            } else {
+                DaemonState::Active
+            };
         }
         history.record_event(DecisionEvent {
             timestamp_unix: now_unix,
             state: DaemonState::Yielding,
-            summary: format!("Yielded pulse immediately after {elapsed}s: {reason}"),
+            summary: format!(
+                "Yielded pulse immediately after {elapsed}s ({reason}); idle timer preserved"
+            ),
         });
     }
 
@@ -531,19 +574,15 @@ impl PolicyEngine {
                 self.config.guard.yield_on_gpu_temp_c
             ));
         }
-        // If running a CPU pulse and external memory or GPU suddenly ramps up, yield immediately.
-        if *kind == PulseKind::Cpu {
-            if !m.gpus.is_empty()
-                && m.max_gpu_util_pct() > self.config.idle_policy.thresholds.gpu_pct
-            {
-                return Some(format!(
-                    "GPU utilization rose to {:.1}%",
-                    m.max_gpu_util_pct()
-                ));
-            }
-            if m.mem_pct > self.config.idle_policy.thresholds.mem_pct + 5.0 {
-                return Some(format!("memory utilization rose to {:.1}%", m.mem_pct));
-            }
+        // If running a CPU pulse and external GPU compute suddenly ramps up, yield immediately.
+        if *kind == PulseKind::Cpu
+            && !m.gpus.is_empty()
+            && m.max_gpu_util_pct() > self.config.idle_policy.thresholds.gpu_pct
+        {
+            return Some(format!(
+                "GPU utilization rose to {:.1}%",
+                m.max_gpu_util_pct()
+            ));
         }
         None
     }

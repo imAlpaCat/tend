@@ -16,6 +16,7 @@ pub struct AppPaths {
     pub snapshot_path: PathBuf,
     pub daemon_log_path: PathBuf,
     pub events_log_path: PathBuf,
+    pub initialized_marker: PathBuf,
 }
 
 impl AppPaths {
@@ -60,6 +61,7 @@ impl AppPaths {
             snapshot_path: state_dir.join("snapshot.json"),
             daemon_log_path: state_dir.join("daemon.log"),
             events_log_path: state_dir.join("events.jsonl"),
+            initialized_marker: state_dir.join("initialized"),
             config_dir,
             state_dir,
             runtime_dir,

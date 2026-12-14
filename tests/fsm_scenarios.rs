@@ -41,6 +41,9 @@ fn pai_dsw_default_idle_triggers_minimal_cpu_pulse_and_resets_window() {
     let cfg = Config::default();
     assert_eq!(cfg.guard.mode, GuardMode::MinimalCpu);
     assert_eq!(cfg.idle_policy.window_secs, 480 * 60);
+    assert_eq!(cfg.idle_policy.active_reset_secs, 120);
+    assert_eq!(cfg.guard.pulse_duration_secs, 90);
+    assert!((cfg.guard.cpu_target_util_pct - 20.0).abs() < 1e-6);
 
     let mut engine = PolicyEngine::new(cfg);
     let mut history = HistoryStore::default();
@@ -62,16 +65,16 @@ fn pai_dsw_default_idle_triggers_minimal_cpu_pulse_and_resets_window() {
     );
     assert_eq!(engine.state(), DaemonState::IdleWatch);
 
-    // 2. Advance to 70% (336m) -> AT_RISK.
-    ts += 336 * 60;
+    // 2. Advance to 60% (288m) -> AT_RISK.
+    ts += 288 * 60;
     let m_idle = make_metrics(ts, 1.5, 6.0, 0.0, 0, 34);
     assert_eq!(
-        engine.evaluate(&m_idle, 336 * 60, ts, &mut history),
+        engine.evaluate(&m_idle, 288 * 60, ts, &mut history),
         PolicyAction::None
     );
     assert_eq!(engine.state(), DaemonState::AtRisk);
 
-    // 3. Advance to 75% (360m) -> triggers minimal_cpu pulse automatically.
+    // 3. Advance to 65% (312m) -> triggers 90s minimal_cpu pulse automatically.
     ts += 24 * 60;
     let m_idle = make_metrics(ts, 1.5, 6.0, 0.0, 0, 34);
     let act = engine.evaluate(&m_idle, 24 * 60, ts, &mut history);
@@ -79,32 +82,138 @@ fn pai_dsw_default_idle_triggers_minimal_cpu_pulse_and_resets_window() {
         act,
         PolicyAction::StartPulse {
             kind: PulseKind::Cpu,
-            duration_secs: 20
+            duration_secs: 90
         }
     );
     assert_eq!(engine.state(), DaemonState::KeepingWarm);
 
-    // 4. Pulse finishes -> idle timer resets to 0 and state returns to ACTIVE.
-    ts += 20;
-    engine.on_pulse_finished(ts, 20, "CPU pulse completed cleanly", &mut history);
+    // 4. Full pulse finishes -> idle timer resets to 0 and state returns to ACTIVE.
+    ts += 90;
+    engine.on_pulse_finished(ts, 90, "CPU pulse completed cleanly", &mut history);
     assert_eq!(engine.state(), DaemonState::Active);
     let assess = engine.last_assessment(&make_metrics(ts, 1.5, 6.0, 0.0, 0, 34));
     assert_eq!(assess.elapsed_secs, 0);
 }
 
 #[test]
-fn pulse_yields_immediately_when_external_gpu_process_appears() {
+fn short_5s_workload_spike_does_not_reset_idle_timer() {
+    let cfg = Config::default();
+    let mut engine = PolicyEngine::new(cfg);
+    let mut history = HistoryStore::default();
+    let mut ts = 1_700_000_000_i64;
+
+    // Accumulate 250 minutes of idle time.
+    let m_idle = make_metrics(ts, 1.2, 5.0, 0.0, 0, 34);
+    engine.evaluate(&m_idle, 30, ts, &mut history);
+    ts += 250 * 60;
+    engine.evaluate(
+        &make_metrics(ts, 1.2, 5.0, 0.0, 0, 34),
+        250 * 60,
+        ts,
+        &mut history,
+    );
+    let before = engine.last_assessment(&m_idle).elapsed_secs;
+    assert!(before >= 250 * 60);
+
+    // User runs a short 5-second command spiking CPU to 35%.
+    ts += 5;
+    let m_spike = make_metrics(ts, 35.0, 8.0, 0.0, 0, 36);
+    assert_eq!(
+        engine.evaluate(&m_spike, 5, ts, &mut history),
+        PolicyAction::None
+    );
+
+    // Idle timer MUST NOT be cleared by a 5-second spike.
+    let after_spike = engine.last_assessment(&m_idle).elapsed_secs;
+    assert_eq!(after_spike, before);
+    assert_eq!(engine.state(), DaemonState::IdleWatch);
+
+    // Returning to idle resumes seamlessly without losing accumulated idle duration.
+    ts += 60;
+    engine.evaluate(
+        &make_metrics(ts, 1.2, 5.0, 0.0, 0, 34),
+        60,
+        ts,
+        &mut history,
+    );
+    assert_eq!(engine.last_assessment(&m_idle).elapsed_secs, before + 60);
+}
+
+#[test]
+fn sustained_workload_above_active_reset_secs_resets_idle_timer() {
+    let cfg = Config::default(); // active_reset_secs = 120
+    let mut engine = PolicyEngine::new(cfg);
+    let mut history = HistoryStore::default();
+    let mut ts = 1_700_000_000_i64;
+
+    engine.evaluate(
+        &make_metrics(ts, 1.0, 5.0, 0.0, 0, 34),
+        30,
+        ts,
+        &mut history,
+    );
+    ts += 180 * 60;
+    engine.evaluate(
+        &make_metrics(ts, 1.0, 5.0, 0.0, 0, 34),
+        180 * 60,
+        ts,
+        &mut history,
+    );
+    assert!(
+        engine
+            .last_assessment(&make_metrics(ts, 1.0, 5.0, 0.0, 0, 34))
+            .elapsed_secs
+            >= 180 * 60
+    );
+
+    // 60s of activity is still below active_reset_secs (120s): keep conservative idle timer.
+    ts += 60;
+    engine.evaluate(
+        &make_metrics(ts, 40.0, 20.0, 50.0, 1, 55),
+        60,
+        ts,
+        &mut history,
+    );
+    assert!(
+        engine
+            .last_assessment(&make_metrics(ts, 1.0, 5.0, 0.0, 0, 34))
+            .elapsed_secs
+            >= 180 * 60
+    );
+
+    // Another 60s (total 120s sustained activity) cleanly resets idle timer to 0.
+    ts += 60;
+    engine.evaluate(
+        &make_metrics(ts, 40.0, 20.0, 50.0, 1, 55),
+        60,
+        ts,
+        &mut history,
+    );
+    assert_eq!(
+        engine
+            .last_assessment(&make_metrics(ts, 1.0, 5.0, 0.0, 0, 34))
+            .elapsed_secs,
+        0
+    );
+    assert_eq!(engine.state(), DaemonState::Active);
+}
+
+#[test]
+fn pulse_yields_immediately_and_preserves_idle_timer_when_external_gpu_process_appears() {
     let mut cfg = Config::default();
     cfg.guard.mode = GuardMode::GpuPulse;
     let mut engine = PolicyEngine::new(cfg);
     let mut history = HistoryStore::default();
     let mut ts = 1_700_000_000_i64;
 
-    // Trigger manual GPU pulse
+    // Seed accumulated idle time before pulse.
+    engine.seed_mock_idle(300 * 60, ts);
+
+    // Trigger manual GPU pulse.
     assert!(engine.request_manual_pulse(ts, &mut history).is_some());
     assert_eq!(engine.state(), DaemonState::KeepingWarm);
 
-    // External training script starts on GPU
+    // External training script starts on GPU -> immediate yield.
     ts += 2;
     let m_busy = make_metrics(ts, 10.0, 15.0, 65.0, 1, 58);
     let act = engine.evaluate(&m_busy, 2, ts, &mut history);
@@ -115,8 +224,10 @@ fn pulse_yields_immediately_when_external_gpu_process_appears() {
         }
         other => panic!("expected YieldPulse, got {other:?}"),
     }
-    assert_eq!(engine.state(), DaemonState::Active);
     assert_eq!(engine.pulse_stats(ts).yields_total, 1);
+    // Yielding after 2s must preserve accumulated idle time so a brief burst cannot cause missed protection.
+    assert_eq!(engine.last_assessment(&m_busy).elapsed_secs, 300 * 60);
+    assert_eq!(engine.state(), DaemonState::AtRisk);
 }
 
 #[test]
@@ -131,7 +242,7 @@ fn pause_blocks_pulses_until_resumed_or_timed_expiry() {
     engine.pause(Some(120), ts, &mut history);
     assert_eq!(engine.state(), DaemonState::Paused);
 
-    // Even past trigger_at (450s), paused state must NOT fire a pulse.
+    // Even past trigger_at, paused state must NOT fire a pulse.
     ts += 60;
     let m_idle = make_metrics(ts, 1.0, 5.0, 0.0, 0, 33);
     assert_eq!(

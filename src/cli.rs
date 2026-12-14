@@ -14,7 +14,7 @@ use chrono::{Local, TimeZone};
 use clap::{CommandFactory, Parser, Subcommand, ValueEnum};
 use clap_complete::{Shell, generate};
 use std::fs;
-use std::io::{self, IsTerminal};
+use std::io::{self, IsTerminal, Write};
 use std::process::ExitCode;
 use std::str::FromStr;
 
@@ -45,6 +45,9 @@ pub enum Commands {
         /// Optional guard mode override (minimal_cpu | gpu_pulse | notify_only).
         #[arg(long)]
         mode: Option<String>,
+        /// Trigger an initial keep-warm pulse immediately to sync the platform idle timer.
+        #[arg(long)]
+        initial_pulse: bool,
     },
     /// Gracefully stop the background daemon.
     #[command(alias = "down")]
@@ -244,10 +247,8 @@ fn dispatch(cli: Cli) -> Result<ExitCode> {
                 // Non-interactive pipe: output clean status without spawning TUI.
                 return cmd_status(&paths, false, true, false);
             }
-            let (started, _ver, _pid) = client::ensure_daemon_running(&paths)?;
-            if started {
-                // Brief startup confirmation happens seamlessly before alternate screen opens.
-            }
+            let (_started, _ver, _pid) = client::ensure_daemon_running(&paths)?;
+            maybe_prompt_initial_keepwarm(&paths)?;
             if let Some((pid, mode)) = tui::run_live_tui(&paths, cli.no_color)? {
                 println!(
                     "Detached. tend daemon is running (PID {pid} · mode: {mode}). Run 'tend' to reattach or 'tend stop' to stop."
@@ -255,7 +256,10 @@ fn dispatch(cli: Cli) -> Result<ExitCode> {
             }
             return Ok(ExitCode::SUCCESS);
         }
-        Some(Commands::Up { mode }) => {
+        Some(Commands::Up {
+            mode,
+            initial_pulse,
+        }) => {
             let (started, ver, pid) = client::ensure_daemon_running(&paths)?;
             if let Some(m) = mode {
                 let parsed = GuardMode::from_str(&m)?;
@@ -266,6 +270,16 @@ fn dispatch(cli: Cli) -> Result<ExitCode> {
                         persist: false,
                     },
                 )?;
+            }
+            if initial_pulse {
+                match client::send_request(&paths, &ClientRequest::TriggerPulse)? {
+                    ServerMessage::Ok { message } => println!("Initial keep-warm pulse: {message}"),
+                    ServerMessage::Error { message, .. } => {
+                        println!("Initial keep-warm pulse skipped: {message}")
+                    }
+                    _ => {}
+                }
+                mark_initialized(&paths);
             }
             if started {
                 println!(
@@ -573,6 +587,52 @@ fn dispatch(cli: Cli) -> Result<ExitCode> {
     }
 
     Ok(ExitCode::SUCCESS)
+}
+
+fn maybe_prompt_initial_keepwarm(paths: &AppPaths) -> Result<()> {
+    if paths.initialized_marker.exists() {
+        return Ok(());
+    }
+    let cfg = Config::load_or_default(&paths.config_file).unwrap_or_default();
+    if cfg.guard.mode == GuardMode::NotifyOnly {
+        mark_initialized(paths);
+        return Ok(());
+    }
+
+    println!("First run detected.");
+    println!("Your workstation may already have accumulated idle time before tend started.");
+    println!(
+        "Mode: {} · duration: {}s (yields immediately if a GPU workload starts)",
+        cfg.guard.mode, cfg.guard.pulse_duration_secs
+    );
+    print!("Run an initial keep-warm pulse now to reset & sync the platform idle timer? [Y/n] ");
+    io::stdout().flush()?;
+
+    let mut ans = String::new();
+    io::stdin().read_line(&mut ans)?;
+    let trimmed = ans.trim().to_ascii_lowercase();
+    let run_now = trimmed.is_empty() || matches!(trimmed.as_str(), "y" | "yes");
+
+    mark_initialized(paths);
+
+    if run_now {
+        match client::send_request(paths, &ClientRequest::TriggerPulse)? {
+            ServerMessage::Ok { message } => println!("Started initial keep-warm pulse: {message}"),
+            ServerMessage::Error { message, .. } => {
+                println!("Skipped initial keep-warm pulse: {message}")
+            }
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
+fn mark_initialized(paths: &AppPaths) {
+    let _ = paths.ensure_dirs();
+    let _ = fs::write(
+        &paths.initialized_marker,
+        format!("{}\n", chrono::Utc::now().to_rfc3339()),
+    );
 }
 
 fn cmd_status(paths: &AppPaths, json: bool, plain: bool, strict: bool) -> Result<ExitCode> {

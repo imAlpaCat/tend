@@ -12,7 +12,7 @@
 set -eu
 
 REPO="imAlpaCat/tend"
-DEFAULT_VERSION="v0.1.0"
+DEFAULT_VERSION="v0.1.1"
 INSTALL_DIR="${TEND_INSTALL_DIR:-${HOME}/.local/bin}"
 MIRROR="${TEND_GITHUB_MIRROR:-}"
 

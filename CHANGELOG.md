@@ -2,6 +2,17 @@
 
 All notable changes to `tend` will be documented in this file.
 
+## [0.1.1] - 2026-12-14
+
+### Changed
+- **Conservative asymmetric idle debounce (`active_reset_secs = 120s`)**: short workload spikes (e.g. running a 5-second command) no longer falsely reset `tend`'s accumulated idle timer; sustained activity for at least 120s is required before clearing idle time.
+- **Safer, higher-margin PAI DSW defaults**: `pulse_duration_secs` raised from `20s` to `90s` (spanning full 1-minute cloud monitoring buckets), `cpu_target_util_pct` raised from `12%` to `20%`, `gpu_target_util_pct` raised from `25%` to `30%`, `warn_at` moved to `0.60` (`288m`), and `trigger_at` moved to `0.65` (`312m`).
+- **Yield reliability**: yielding an interrupted pulse now preserves accumulated idle time instead of blindly resetting it; removed overly sensitive memory-threshold yield on `minimal_cpu` pulses.
+
+### Added
+- **First-run initial keep-warm prompt**: on the first interactive `tend` run, prompts to run an initial keep-warm pulse (`[Y/n]`) so any pre-existing platform idle time is immediately reset and synced. Also available non-interactively via `tend up --initial-pulse`.
+- **Mirror support (`TEND_GITHUB_MIRROR`)**: `scripts/install.sh` and `tend self update` now support custom GitHub mirror prefixes and mirror-friendly version resolution.
+
 ## [0.1.0] - 2026-12-14
 
 ### Added

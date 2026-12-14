@@ -111,12 +111,15 @@ pub struct IdlePolicyConfig {
     pub preset: PolicyPreset,
     /// Idle shutdown cutoff window in seconds (PAI DSW default: 480m = 28800s).
     pub window_secs: u64,
-    /// Consecutive seconds below thresholds before counting as idle (prevents jitter).
+    /// Consecutive seconds below thresholds before counting as idle (fast enter).
     pub debounce_secs: u64,
+    /// Consecutive seconds of real activity required before resetting idle timer (slow exit).
+    /// Prevents short spikes (e.g. a 5-second command) from falsely resetting the watchdog.
+    pub active_reset_secs: u64,
     pub combine: CombineMode,
-    /// Ratio of idle window at which state transitions to AT_RISK (e.g. 0.70).
+    /// Ratio of idle window at which state transitions to AT_RISK (e.g. 0.60).
     pub warn_at: f64,
-    /// Ratio of idle window at which automatic pulse triggers (e.g. 0.75 = 360m / 480m).
+    /// Ratio of idle window at which automatic pulse triggers (e.g. 0.65 = 312m / 480m).
     pub trigger_at: f64,
     pub thresholds: ThresholdsConfig,
 }
@@ -181,9 +184,10 @@ impl Default for IdlePolicyConfig {
             preset: PolicyPreset::PaiDsw,
             window_secs: 480 * 60,
             debounce_secs: 30,
+            active_reset_secs: 120,
             combine: CombineMode::All,
-            warn_at: 0.70,
-            trigger_at: 0.75,
+            warn_at: 0.60,
+            trigger_at: 0.65,
             thresholds: ThresholdsConfig::default(),
         }
     }
@@ -193,10 +197,10 @@ impl Default for GuardConfig {
     fn default() -> Self {
         Self {
             mode: GuardMode::MinimalCpu,
-            pulse_duration_secs: 20,
+            pulse_duration_secs: 90,
             pulse_cooldown_secs: 120,
-            cpu_target_util_pct: 12.0,
-            gpu_target_util_pct: 25,
+            cpu_target_util_pct: 20.0,
+            gpu_target_util_pct: 30,
             yield_on_external_gpu_proc: true,
             yield_on_gpu_temp_c: 75,
         }
@@ -283,8 +287,11 @@ impl Config {
                 bail!("idle_policy.thresholds.{name} must be within 0..=100");
             }
         }
-        if self.guard.pulse_duration_secs < 3 || self.guard.pulse_duration_secs > 300 {
-            bail!("guard.pulse_duration_secs must be between 3 and 300 seconds");
+        if self.guard.pulse_duration_secs < 3 || self.guard.pulse_duration_secs > 600 {
+            bail!("guard.pulse_duration_secs must be between 3 and 600 seconds");
+        }
+        if self.idle_policy.active_reset_secs > 3600 {
+            bail!("idle_policy.active_reset_secs must be <= 3600 seconds");
         }
         if !(5.0..=80.0).contains(&self.guard.cpu_target_util_pct) {
             bail!("guard.cpu_target_util_pct must be within 5..=80");
@@ -325,6 +332,9 @@ impl Config {
             }
             "idle_policy.debounce_secs" | "idle_policy.debounce" => {
                 self.idle_policy.debounce_secs = parse_duration_secs(value)?;
+            }
+            "idle_policy.active_reset_secs" | "idle_policy.active_reset" => {
+                self.idle_policy.active_reset_secs = parse_duration_secs(value)?;
             }
             "idle_policy.warn_at" => {
                 self.idle_policy.warn_at = value.parse().context("invalid float")?;

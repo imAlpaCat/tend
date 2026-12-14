@@ -1,6 +1,6 @@
 [package]
 name = "tend"
-version = "0.1.0"
+version = "0.1.1"
 edition = "2024"
 description = "Keep your remote GPU workstation warm, visible, and politely alive — without systemd."
 license = "MIT OR Apache-2.0"

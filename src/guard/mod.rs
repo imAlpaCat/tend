@@ -24,8 +24,14 @@ pub fn run_pulse_worker(
     unsafe {
         // Ensure kernel sends SIGTERM immediately if parent daemon dies.
         let _ = libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM);
-        libc::signal(libc::SIGTERM, handle_pulse_signal as *const () as libc::sighandler_t);
-        libc::signal(libc::SIGINT, handle_pulse_signal as *const () as libc::sighandler_t);
+        libc::signal(
+            libc::SIGTERM,
+            handle_pulse_signal as *const () as libc::sighandler_t,
+        );
+        libc::signal(
+            libc::SIGINT,
+            handle_pulse_signal as *const () as libc::sighandler_t,
+        );
     }
 
     let stop = Arc::new(AtomicBool::new(false));

@@ -42,11 +42,18 @@ fn parses_pai_dsw_cgroup_v2_cpu_and_memory_working_set() {
 #[test]
 fn handles_unbounded_cgroup_cpu_max_and_proc_fallbacks() {
     assert_eq!(parse_cgroup_v2_cpu_max("max 100000", 16.0), Some(16.0));
-    assert_eq!(parse_cgroup_v2_usage_usec("foo 1\nusage_usec 42\n"), Some(42));
+    assert_eq!(
+        parse_cgroup_v2_usage_usec("foo 1\nusage_usec 42\n"),
+        Some(42)
+    );
 
     let dir = tempdir().unwrap();
     let stat = dir.path().join("stat");
-    fs::write(&stat, "cpu  100 20 30 800 50 0 0 0\ncpu0 100 20 30 800 50\n").unwrap();
+    fs::write(
+        &stat,
+        "cpu  100 20 30 800 50 0 0 0\ncpu0 100 20 30 800 50\n",
+    )
+    .unwrap();
     let (busy, total) = read_proc_stat_cpu(&stat).unwrap();
     assert_eq!(total, 1000);
     assert_eq!(busy, 150);

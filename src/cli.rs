@@ -3,8 +3,10 @@ use crate::config::{Config, GuardMode, format_duration_compact, parse_duration_s
 use crate::daemon;
 use crate::doctor::{CheckStatus, run_doctor};
 use crate::guard;
+use crate::notify::{redact_url, resolve_webhook_url, send_webhook_sync};
 use crate::paths::AppPaths;
 use crate::protocol::{ClientRequest, DaemonSnapshot, DecisionEvent, RiskLevel, ServerMessage};
+use crate::self_ops;
 use crate::tui;
 use crate::tui::widgets::sparkline_string;
 use anyhow::{Result, bail};
@@ -105,6 +107,17 @@ pub enum Commands {
     Reload,
     /// Diagnose container cgroup, NVML, CUDA driver, socket, and config health.
     Doctor,
+    /// Test configured webhook alert delivery.
+    Notify {
+        #[command(subcommand)]
+        action: NotifyAction,
+    },
+    /// Self-update, rollback, or cleanly uninstall tend.
+    #[command(name = "self")]
+    SelfCmd {
+        #[command(subcommand)]
+        action: SelfAction,
+    },
     /// Generate shell completion script.
     Completion {
         #[arg(value_enum)]
@@ -145,11 +158,36 @@ pub enum ConfigAction {
         force: bool,
     },
     /// Set a single configuration key (e.g. `tend config set guard.mode=gpu_pulse`) and hot-reload.
-    Set {
-        assignment: String,
-    },
+    Set { assignment: String },
     /// Validate config.toml syntax and bounds.
     Validate,
+}
+
+#[derive(Subcommand, Debug)]
+pub enum NotifyAction {
+    /// Send a test webhook notification using TEND_WEBHOOK_URL or config.toml.
+    Test,
+}
+
+#[derive(Subcommand, Debug)]
+pub enum SelfAction {
+    /// Download, verify SHA-256, and atomically update tend from GitHub Releases.
+    Update {
+        /// Install a specific release tag (e.g. v0.2.0) instead of latest.
+        #[arg(long)]
+        version: Option<String>,
+    },
+    /// Restore the previous binary backed up by `tend self update`.
+    Rollback,
+    /// Stop daemon, remove state/runtime files, and delete the tend binary.
+    Uninstall {
+        /// Also remove ~/.config/tend configuration directory.
+        #[arg(long)]
+        purge: bool,
+        /// Skip interactive confirmation prompt.
+        #[arg(short = 'y', long)]
+        yes: bool,
+    },
 }
 
 #[derive(ValueEnum, Debug, Clone, Copy)]
@@ -230,7 +268,9 @@ fn dispatch(cli: Cli) -> Result<ExitCode> {
                 )?;
             }
             if started {
-                println!("tend {ver} started in background (PID {pid}). Run 'tend' to open dashboard.");
+                println!(
+                    "tend {ver} started in background (PID {pid}). Run 'tend' to open dashboard."
+                );
             } else {
                 println!("tend {ver} is already running (PID {pid}). Run 'tend' to attach.");
             }
@@ -313,7 +353,10 @@ fn dispatch(cli: Cli) -> Result<ExitCode> {
         Some(Commands::Logs { lines, daemon_log }) => {
             if daemon_log {
                 if !paths.daemon_log_path.exists() {
-                    println!("No daemon log found at {}.", paths.daemon_log_path.display());
+                    println!(
+                        "No daemon log found at {}.",
+                        paths.daemon_log_path.display()
+                    );
                     return Ok(ExitCode::SUCCESS);
                 }
                 let raw = fs::read_to_string(&paths.daemon_log_path)?;
@@ -416,7 +459,10 @@ fn dispatch(cli: Cli) -> Result<ExitCode> {
                 }
                 let cfg = Config::default();
                 cfg.save_atomic(&paths.config_file)?;
-                println!("Wrote default configuration to {}", paths.config_file.display());
+                println!(
+                    "Wrote default configuration to {}",
+                    paths.config_file.display()
+                );
             }
             ConfigAction::Set { assignment } => {
                 let Some((k, v)) = assignment.split_once('=') else {
@@ -472,12 +518,49 @@ fn dispatch(cli: Cli) -> Result<ExitCode> {
             }
             println!(
                 "\nResult: {} ({errors} error(s), {notices} notice(s))",
-                if errors == 0 { "healthy" } else { "needs attention" }
+                if errors == 0 {
+                    "healthy"
+                } else {
+                    "needs attention"
+                }
             );
             if errors > 0 {
                 return Ok(ExitCode::from(1));
             }
         }
+        Some(Commands::Notify { action }) => match action {
+            NotifyAction::Test => {
+                let cfg = Config::load_or_default(&paths.config_file)?;
+                let Some(url) = resolve_webhook_url(&cfg.notifications) else {
+                    bail!(
+                        "no webhook URL configured; set TEND_WEBHOOK_URL or run: tend config set notifications.webhook_url=https://..."
+                    );
+                };
+                let host = fs::read_to_string("/etc/hostname")
+                    .ok()
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or_else(|| "localhost".to_string());
+                send_webhook_sync(
+                    &url,
+                    "test",
+                    &host,
+                    "Test alert from tend — webhook channel is healthy.",
+                )?;
+                println!("Delivered test notification to {}.", redact_url(&url));
+            }
+        },
+        Some(Commands::SelfCmd { action }) => match action {
+            SelfAction::Update { version } => {
+                self_ops::self_update(&paths, version.as_deref())?;
+            }
+            SelfAction::Rollback => {
+                self_ops::self_rollback(&paths)?;
+            }
+            SelfAction::Uninstall { purge, yes } => {
+                self_ops::self_uninstall(&paths, purge, yes)?;
+            }
+        },
         Some(Commands::Completion { shell }) => {
             let mut cmd = Cli::command();
             let sh = match shell {
@@ -518,7 +601,10 @@ fn cmd_status(paths: &AppPaths, json: bool, plain: bool, strict: bool) -> Result
 
     if strict
         && (!snap.degraded_reasons.is_empty()
-            || matches!(snap.idle.risk_level, RiskLevel::AtRisk | RiskLevel::Critical))
+            || matches!(
+                snap.idle.risk_level,
+                RiskLevel::AtRisk | RiskLevel::Critical
+            ))
     {
         return Ok(ExitCode::from(4));
     }

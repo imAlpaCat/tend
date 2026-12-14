@@ -338,11 +338,20 @@ pub fn read_proc_meminfo(path: &Path) -> Option<(u64, u64)> {
     let mut free_kib = None;
     for line in raw.lines() {
         if let Some(rest) = line.strip_prefix("MemTotal:") {
-            total_kib = rest.split_whitespace().next().and_then(|s| s.parse::<u64>().ok());
+            total_kib = rest
+                .split_whitespace()
+                .next()
+                .and_then(|s| s.parse::<u64>().ok());
         } else if let Some(rest) = line.strip_prefix("MemAvailable:") {
-            avail_kib = rest.split_whitespace().next().and_then(|s| s.parse::<u64>().ok());
+            avail_kib = rest
+                .split_whitespace()
+                .next()
+                .and_then(|s| s.parse::<u64>().ok());
         } else if let Some(rest) = line.strip_prefix("MemFree:") {
-            free_kib = rest.split_whitespace().next().and_then(|s| s.parse::<u64>().ok());
+            free_kib = rest
+                .split_whitespace()
+                .next()
+                .and_then(|s| s.parse::<u64>().ok());
         }
     }
     let total = total_kib? * 1024;
@@ -352,10 +361,7 @@ pub fn read_proc_meminfo(path: &Path) -> Option<(u64, u64)> {
 
 pub fn read_host_cpu_count(proc_cpuinfo: &Path) -> usize {
     if let Ok(raw) = fs::read_to_string(proc_cpuinfo) {
-        let count = raw
-            .lines()
-            .filter(|l| l.starts_with("processor"))
-            .count();
+        let count = raw.lines().filter(|l| l.starts_with("processor")).count();
         if count > 0 {
             return count;
         }

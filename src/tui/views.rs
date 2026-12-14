@@ -91,8 +91,8 @@ pub fn render_app(
 ) {
     let area = f.area();
     if area.width < 52 || area.height < 14 {
-        let msg = Paragraph::new("Terminal too small for tend TUI (min 52x14).")
-            .style(theme.muted());
+        let msg =
+            Paragraph::new("Terminal too small for tend TUI (min 52x14).").style(theme.muted());
         f.render_widget(msg, area);
         return;
     }
@@ -136,13 +136,7 @@ pub fn render_app(
     }
 }
 
-fn render_header(
-    f: &mut Frame,
-    area: Rect,
-    snap: &DaemonSnapshot,
-    ui: &UiState,
-    theme: &Theme,
-) {
+fn render_header(f: &mut Frame, area: Rect, snap: &DaemonSnapshot, ui: &UiState, theme: &Theme) {
     let left_str = format!("tend {}   {}", snap.version, snap.hostname);
     let tabs = [
         (ActiveTab::Overview, "1", "Overview"),
@@ -346,7 +340,9 @@ fn render_overview_editorial(
         theme.rule(),
     )));
 
-    let remaining_rows = (area.height as usize).saturating_sub(lines.len()).clamp(1, 5);
+    let remaining_rows = (area.height as usize)
+        .saturating_sub(lines.len())
+        .clamp(1, 5);
     for ev in snap.recent_events.iter().take(remaining_rows) {
         lines.push(format_event_line(ev, theme));
     }
@@ -594,13 +590,7 @@ fn render_telemetry(
 }
 
 /// Tab [3] Events: Scrollable explainable decision audit log.
-fn render_events(
-    f: &mut Frame,
-    area: Rect,
-    events: &[DecisionEvent],
-    ui: &UiState,
-    theme: &Theme,
-) {
+fn render_events(f: &mut Frame, area: Rect, events: &[DecisionEvent], ui: &UiState, theme: &Theme) {
     let chunks = Layout::default()
         .direction(Direction::Vertical)
         .constraints([Constraint::Length(3), Constraint::Min(3)])
@@ -611,14 +601,14 @@ fn render_events(
         Line::from(vec![
             Span::styled("DECISION AUDIT LOG", theme.bold()),
             Span::styled(
-                format!("   ({} recorded · j/k scroll · g/G top/bottom)", events.len()),
+                format!(
+                    "   ({} recorded · j/k scroll · g/G top/bottom)",
+                    events.len()
+                ),
                 theme.muted(),
             ),
         ]),
-        Line::from(Span::styled(
-            "─".repeat(area.width as usize),
-            theme.rule(),
-        )),
+        Line::from(Span::styled("─".repeat(area.width as usize), theme.rule())),
     ]);
     f.render_widget(header, chunks[0]);
 
@@ -661,7 +651,10 @@ fn render_footer(f: &mut Frame, area: Rect, ui: &UiState, theme: &Theme) {
     } else {
         "p pause  m mode  r pulse  h window  1-3 views  ? help  q detach (keeps daemon running)"
     };
-    f.render_widget(Paragraph::new(Line::from(Span::styled(hint, theme.muted()))), area);
+    f.render_widget(
+        Paragraph::new(Line::from(Span::styled(hint, theme.muted()))),
+        area,
+    );
 }
 
 fn render_help_overlay(f: &mut Frame, area: Rect, mock_mode: bool, theme: &Theme) {
@@ -690,7 +683,9 @@ fn render_help_overlay(f: &mut Frame, area: Rect, mock_mode: bool, theme: &Theme
     if mock_mode {
         lines.push(Line::raw(""));
         lines.push(Line::from(Span::styled("Mock Simulation", theme.bold())));
-        lines.push(Line::from("  w / f          Toggle external workload / fast-forward +1h idle"));
+        lines.push(Line::from(
+            "  w / f          Toggle external workload / fast-forward +1h idle",
+        ));
     }
 
     f.render_widget(Clear, popup);
@@ -715,7 +710,9 @@ fn resource_row(
     let state_style = if is_idle {
         theme.muted()
     } else {
-        Style::default().fg(theme.active).add_modifier(Modifier::BOLD)
+        Style::default()
+            .fg(theme.active)
+            .add_modifier(Modifier::BOLD)
     };
     let spark_style = if is_idle {
         theme.muted()

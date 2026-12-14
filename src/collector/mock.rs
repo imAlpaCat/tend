@@ -1,6 +1,8 @@
 use crate::config::{Config, GuardMode};
 use crate::policy::{PolicyAction, PolicyEngine};
-use crate::protocol::{DaemonSnapshot, DaemonState, DecisionEvent, GpuMetrics, MetricPoint, SystemMetrics};
+use crate::protocol::{
+    DaemonSnapshot, DaemonState, DecisionEvent, GpuMetrics, MetricPoint, SystemMetrics,
+};
 use crate::ringbuf::HistoryStore;
 use chrono::Utc;
 
@@ -168,7 +170,10 @@ impl MockSimulator {
             .evaluate(&metrics, dt_secs, self.sim_now, &mut self.history);
 
         match action {
-            PolicyAction::StartPulse { kind: _, duration_secs } => {
+            PolicyAction::StartPulse {
+                kind: _,
+                duration_secs,
+            } => {
                 self.active_pulse_remaining = duration_secs.min(6);
             }
             PolicyAction::YieldPulse { reason } => {

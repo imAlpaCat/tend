@@ -6,13 +6,17 @@ use crate::client;
 use crate::collector::mock::MockSimulator;
 use crate::config::Config;
 use crate::paths::AppPaths;
-use crate::protocol::{ClientRequest, DaemonSnapshot, DaemonState, DecisionEvent, HistoryResponse, ServerMessage};
+use crate::protocol::{
+    ClientRequest, DaemonSnapshot, DaemonState, DecisionEvent, HistoryResponse, ServerMessage,
+};
 use crate::tui::theme::Theme;
 use crate::tui::views::{ActiveTab, UiState, render_app};
 use anyhow::{Context, Result};
 use crossterm::event::{self, Event, KeyCode, KeyEventKind, KeyModifiers};
 use crossterm::execute;
-use crossterm::terminal::{EnterAlternateScreen, LeaveAlternateScreen, disable_raw_mode, enable_raw_mode};
+use crossterm::terminal::{
+    EnterAlternateScreen, LeaveAlternateScreen, disable_raw_mode, enable_raw_mode,
+};
 use ratatui::Terminal;
 use ratatui::backend::CrosstermBackend;
 use std::io::{self, BufRead, BufReader, Write};
@@ -50,15 +54,14 @@ pub fn run_live_tui(paths: &AppPaths, no_color: bool) -> Result<Option<(u32, Str
         ServerMessage::Error { message, .. } => anyhow::bail!("{message}"),
         _ => anyhow::bail!("unexpected daemon response"),
     };
-    let mut history = fetch_history(paths, ui.history_window.secs()).unwrap_or_else(|_| {
-        HistoryResponse {
+    let mut history =
+        fetch_history(paths, ui.history_window.secs()).unwrap_or_else(|_| HistoryResponse {
             window_secs: ui.history_window.secs(),
             points: snap.sparkline_1h.clone(),
             cpu_threshold_pct: snap.idle.cpu_threshold_pct,
             mem_threshold_pct: snap.idle.mem_threshold_pct,
             gpu_threshold_pct: snap.idle.gpu_threshold_pct,
-        }
-    });
+        });
     let mut events = fetch_events(paths, 200).unwrap_or_else(|_| snap.recent_events.clone());
 
     // Subscribe to daemon push updates in a lightweight reader thread.
@@ -129,7 +132,10 @@ pub fn run_live_tui(paths: &AppPaths, no_color: bool) -> Result<Option<(u32, Str
                 break;
             }
             if ui.show_help {
-                if matches!(key.code, KeyCode::Char('?') | KeyCode::Esc | KeyCode::Char('q')) {
+                if matches!(
+                    key.code,
+                    KeyCode::Char('?') | KeyCode::Esc | KeyCode::Char('q')
+                ) {
                     ui.show_help = false;
                 }
                 continue;
@@ -274,7 +280,10 @@ pub fn run_mock_tui(config: Config, no_color: bool) -> Result<()> {
                 break;
             }
             if ui.show_help {
-                if matches!(key.code, KeyCode::Char('?') | KeyCode::Esc | KeyCode::Char('q')) {
+                if matches!(
+                    key.code,
+                    KeyCode::Char('?') | KeyCode::Esc | KeyCode::Char('q')
+                ) {
                     ui.show_help = false;
                 }
                 continue;
@@ -334,7 +343,9 @@ pub fn run_mock_tui(config: Config, no_color: bool) -> Result<()> {
                     ui.events_scroll = ui.events_scroll.saturating_sub(1);
                 }
                 KeyCode::Char('g') if ui.tab == ActiveTab::Events => ui.events_scroll = 0,
-                KeyCode::Char('G') if ui.tab == ActiveTab::Events => ui.events_scroll = events.len(),
+                KeyCode::Char('G') if ui.tab == ActiveTab::Events => {
+                    ui.events_scroll = events.len()
+                }
                 _ => {}
             }
         }

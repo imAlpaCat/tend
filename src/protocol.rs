@@ -67,10 +67,7 @@ pub struct SystemMetrics {
 
 impl SystemMetrics {
     pub fn max_gpu_util_pct(&self) -> f64 {
-        self.gpus
-            .iter()
-            .map(|g| g.util_pct)
-            .fold(0.0_f64, f64::max)
+        self.gpus.iter().map(|g| g.util_pct).fold(0.0_f64, f64::max)
     }
 
     pub fn total_external_gpu_procs(&self) -> u32 {
@@ -162,21 +159,12 @@ pub struct HistoryResponse {
 pub enum ClientRequest {
     Ping,
     Status,
-    History {
-        window_secs: u64,
-    },
-    Events {
-        limit: usize,
-    },
+    History { window_secs: u64 },
+    Events { limit: usize },
     Subscribe,
-    Pause {
-        duration_secs: Option<u64>,
-    },
+    Pause { duration_secs: Option<u64> },
     Resume,
-    SetMode {
-        mode: GuardMode,
-        persist: bool,
-    },
+    SetMode { mode: GuardMode, persist: bool },
     TriggerPulse,
     ReloadConfig,
     Shutdown,
@@ -185,21 +173,11 @@ pub enum ClientRequest {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum ServerMessage {
-    Pong {
-        version: String,
-        pid: u32,
-    },
-    Ok {
-        message: String,
-    },
-    Error {
-        code: String,
-        message: String,
-    },
+    Pong { version: String, pid: u32 },
+    Ok { message: String },
+    Error { code: String, message: String },
     Snapshot(Box<DaemonSnapshot>),
     History(HistoryResponse),
-    Events {
-        events: Vec<DecisionEvent>,
-    },
+    Events { events: Vec<DecisionEvent> },
     Update(Box<DaemonSnapshot>),
 }

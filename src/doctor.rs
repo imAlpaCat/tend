@@ -2,6 +2,7 @@ use crate::collector::gpu::GpuCollector;
 use crate::collector::linux::LinuxSystemCollector;
 use crate::config::{Config, GpuBackend};
 use crate::guard::gpu_pulse::probe_libcuda;
+use crate::notify::{redact_url, resolve_webhook_url};
 use crate::paths::AppPaths;
 use std::fs;
 use std::path::Path;
@@ -90,7 +91,9 @@ pub fn run_doctor(paths: &AppPaths) -> Vec<CheckItem> {
             label: "GPU Driver",
             status: CheckStatus::Notice,
             detail: gpu_degraded.unwrap_or_else(|| "No NVIDIA GPU detected".to_string()),
-            hint: Some("CPU/Memory monitoring and minimal_cpu guard still work normally".to_string()),
+            hint: Some(
+                "CPU/Memory monitoring and minimal_cpu guard still work normally".to_string(),
+            ),
         });
     }
 
@@ -106,7 +109,9 @@ pub fn run_doctor(paths: &AppPaths) -> Vec<CheckItem> {
             label: "Pulse Engine",
             status: CheckStatus::Notice,
             detail: format!("libcuda.so.1 unavailable ({e})"),
-            hint: Some("minimal_cpu mode works without CUDA; gpu_pulse requires NVIDIA driver".to_string()),
+            hint: Some(
+                "minimal_cpu mode works without CUDA; gpu_pulse requires NVIDIA driver".to_string(),
+            ),
         }),
     }
 
@@ -154,6 +159,34 @@ pub fn run_doctor(paths: &AppPaths) -> Vec<CheckItem> {
             detail: "using built-in PAI DSW defaults (480m idle · mode: minimal_cpu)".to_string(),
             hint: Some("persist customizable file with: tend config init".to_string()),
         });
+    }
+
+    // 7. Webhook Notification channel (optional)
+    let eff_cfg = Config::load_or_default(&paths.config_file).unwrap_or_default();
+    if let Some(url) = resolve_webhook_url(&eff_cfg.notifications) {
+        let has_curl = std::process::Command::new("curl")
+            .arg("--version")
+            .output()
+            .map(|o| o.status.success())
+            .unwrap_or(false);
+        if has_curl {
+            items.push(CheckItem {
+                label: "Webhook",
+                status: CheckStatus::Ok,
+                detail: format!("configured ({})", redact_url(&url)),
+                hint: Some("verify delivery with: tend notify test".to_string()),
+            });
+        } else {
+            items.push(CheckItem {
+                label: "Webhook",
+                status: CheckStatus::Notice,
+                detail: format!(
+                    "configured ({}) but 'curl' not found in PATH",
+                    redact_url(&url)
+                ),
+                hint: Some("install curl to enable webhook alerts".to_string()),
+            });
+        }
     }
 
     items

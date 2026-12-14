@@ -1,5 +1,7 @@
 use crate::config::{CombineMode, Config, GuardMode, format_duration_compact};
-use crate::protocol::{DaemonState, DecisionEvent, IdleAssessment, PulseStats, RiskLevel, SystemMetrics};
+use crate::protocol::{
+    DaemonState, DecisionEvent, IdleAssessment, PulseStats, RiskLevel, SystemMetrics,
+};
 use crate::ringbuf::HistoryStore;
 use chrono::{TimeZone, Utc};
 
@@ -100,12 +102,7 @@ impl PolicyEngine {
             .min(self.config.idle_policy.window_secs);
     }
 
-    pub fn update_config(
-        &mut self,
-        new_cfg: Config,
-        now_unix: i64,
-        history: &mut HistoryStore,
-    ) {
+    pub fn update_config(&mut self, new_cfg: Config, now_unix: i64, history: &mut HistoryStore) {
         let old_mode = self.config.guard.mode;
         let new_mode = new_cfg.guard.mode;
         self.config = new_cfg;
@@ -124,12 +121,7 @@ impl PolicyEngine {
         }
     }
 
-    pub fn pause(
-        &mut self,
-        duration_secs: Option<u64>,
-        now_unix: i64,
-        history: &mut HistoryStore,
-    ) {
+    pub fn pause(&mut self, duration_secs: Option<u64>, now_unix: i64, history: &mut HistoryStore) {
         self.state = DaemonState::Paused;
         self.paused_until_unix = duration_secs.map(|d| now_unix + d as i64);
         self.active_pulse = None;
@@ -274,7 +266,9 @@ impl PolicyEngine {
                             history.record_event(DecisionEvent {
                                 timestamp_unix: now_unix,
                                 state: self.state,
-                                summary: format!("Skipped pulse due to safety guard: {skip_reason}"),
+                                summary: format!(
+                                    "Skipped pulse due to safety guard: {skip_reason}"
+                                ),
                             });
                             return PolicyAction::None;
                         }
@@ -301,7 +295,8 @@ impl PolicyEngine {
             let was_idle = self.idle_elapsed_secs > 0;
             self.below_threshold_secs = 0;
             self.idle_elapsed_secs = 0;
-            if self.state != DaemonState::Paused && (was_idle || self.state != DaemonState::Active) {
+            if self.state != DaemonState::Paused && (was_idle || self.state != DaemonState::Active)
+            {
                 self.state = DaemonState::Active;
                 history.record_event(DecisionEvent {
                     timestamp_unix: now_unix,
@@ -352,12 +347,7 @@ impl PolicyEngine {
         });
     }
 
-    pub fn on_pulse_yielded(
-        &mut self,
-        now_unix: i64,
-        reason: &str,
-        history: &mut HistoryStore,
-    ) {
+    pub fn on_pulse_yielded(&mut self, now_unix: i64, reason: &str, history: &mut HistoryStore) {
         let started = self.active_pulse.take().map(|(_, s)| s).unwrap_or(now_unix);
         let elapsed = (now_unix - started).max(0) as u64;
         self.yields_total += 1;
@@ -376,12 +366,7 @@ impl PolicyEngine {
         });
     }
 
-    pub fn on_pulse_failed(
-        &mut self,
-        now_unix: i64,
-        err: &str,
-        history: &mut HistoryStore,
-    ) {
+    pub fn on_pulse_failed(&mut self, now_unix: i64, err: &str, history: &mut HistoryStore) {
         self.active_pulse = None;
         self.last_pulse_unix = Some(now_unix);
         self.last_pulse_result = Some(format!("error: {err}"));
@@ -439,8 +424,10 @@ impl PolicyEngine {
                         format_duration_compact(left)
                     )
                 }
-                None => "Guard paused manually. Monitoring continues; run 'tend resume' to re-enable."
-                    .to_string(),
+                None => {
+                    "Guard paused manually. Monitoring continues; run 'tend resume' to re-enable."
+                        .to_string()
+                }
             },
             DaemonState::KeepingWarm => format!(
                 "Running short {} pulse to reset idle window. Yields immediately on user workload.",
@@ -546,8 +533,13 @@ impl PolicyEngine {
         }
         // If running a CPU pulse and external memory or GPU suddenly ramps up, yield immediately.
         if *kind == PulseKind::Cpu {
-            if !m.gpus.is_empty() && m.max_gpu_util_pct() > self.config.idle_policy.thresholds.gpu_pct {
-                return Some(format!("GPU utilization rose to {:.1}%", m.max_gpu_util_pct()));
+            if !m.gpus.is_empty()
+                && m.max_gpu_util_pct() > self.config.idle_policy.thresholds.gpu_pct
+            {
+                return Some(format!(
+                    "GPU utilization rose to {:.1}%",
+                    m.max_gpu_util_pct()
+                ));
             }
             if m.mem_pct > self.config.idle_policy.thresholds.mem_pct + 5.0 {
                 return Some(format!("memory utilization rose to {:.1}%", m.mem_pct));

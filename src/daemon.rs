@@ -1,5 +1,6 @@
 use crate::collector::HostCollector;
 use crate::config::{Config, GpuBackend};
+use crate::notify::WebhookDispatcher;
 use crate::paths::AppPaths;
 use crate::policy::{PolicyAction, PolicyEngine, PulseKind};
 use crate::protocol::{
@@ -117,7 +118,9 @@ async fn run_daemon_async(paths: AppPaths) -> Result<()> {
     let collector_stop = Arc::new(AtomicBool::new(false));
     let ignore_gpu_pid = Arc::new(AtomicU32::new(0));
     let poll_ms = Arc::new(AtomicU64::new(config.telemetry.poll_interval_secs * 1000));
-    let gpu_backend_flag = Arc::new(AtomicU32::new(encode_gpu_backend(config.telemetry.gpu_backend)));
+    let gpu_backend_flag = Arc::new(AtomicU32::new(encode_gpu_backend(
+        config.telemetry.gpu_backend,
+    )));
     let (metrics_tx, mut metrics_rx) = mpsc::channel::<(SystemMetrics, Vec<String>)>(8);
 
     let collector_handle = {
@@ -128,17 +131,15 @@ async fn run_daemon_async(paths: AppPaths) -> Result<()> {
         std::thread::Builder::new()
             .name("tend-collector".to_string())
             .spawn(move || {
-                let mut collector = HostCollector::new(decode_gpu_backend(
-                    backend_flag.load(Ordering::Relaxed),
-                ));
+                let mut collector =
+                    HostCollector::new(decode_gpu_backend(backend_flag.load(Ordering::Relaxed)));
                 // Warm up CPU diff immediately.
                 let _ = collector.sample(None);
                 std::thread::sleep(Duration::from_millis(120));
 
                 while !stop.load(Ordering::Relaxed) {
-                    collector.set_gpu_backend(decode_gpu_backend(
-                        backend_flag.load(Ordering::Relaxed),
-                    ));
+                    collector
+                        .set_gpu_backend(decode_gpu_backend(backend_flag.load(Ordering::Relaxed)));
                     let skip = ignore_pid.load(Ordering::Relaxed);
                     let sample = collector.sample(if skip == 0 { None } else { Some(skip) });
                     if metrics_tx.blocking_send(sample).is_err() {
@@ -233,6 +234,7 @@ async fn run_daemon_async(paths: AppPaths) -> Result<()> {
     });
 
     let mut active_pulse: Option<ActivePulseChild> = None;
+    let mut webhook = WebhookDispatcher::default();
     let mut last_sample_instant = Instant::now();
     let mut last_persist = Instant::now();
     let mut pulse_reap_tick = tokio::time::interval(Duration::from_millis(200));
@@ -257,7 +259,17 @@ async fn run_daemon_async(paths: AppPaths) -> Result<()> {
                 degraded_reasons = degraded;
                 let now_unix = latest_metrics.timestamp_unix;
 
+                let prev_state = engine.state();
                 let action = engine.evaluate(&latest_metrics, dt_secs, now_unix, &mut history);
+                if prev_state != DaemonState::AtRisk && engine.state() == DaemonState::AtRisk {
+                    let assess = engine.last_assessment(&latest_metrics);
+                    webhook.maybe_notify(
+                        &engine.config().notifications,
+                        "at_risk",
+                        &hostname,
+                        &assess.reason,
+                    );
+                }
                 match action {
                     PolicyAction::StartPulse { kind, duration_secs } => {
                         match spawn_pulse_child(&kind, duration_secs, engine.config(), latest_metrics.cpu_quota_cores) {
@@ -267,7 +279,14 @@ async fn run_daemon_async(paths: AppPaths) -> Result<()> {
                                 active_pulse = Some(child);
                             }
                             Err(e) => {
-                                engine.on_pulse_failed(now_unix, &e.to_string(), &mut history);
+                                let msg = e.to_string();
+                                engine.on_pulse_failed(now_unix, &msg, &mut history);
+                                webhook.maybe_notify(
+                                    &engine.config().notifications,
+                                    "pulse_failed",
+                                    &hostname,
+                                    &format!("Pulse worker failed to start: {msg}"),
+                                );
                             }
                         }
                     }

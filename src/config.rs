@@ -367,6 +367,14 @@ impl Config {
                     _ => bail!("expected one of: auto, nvml, smi, disabled"),
                 };
             }
+            "notifications.webhook_url" => {
+                let trimmed = value.trim();
+                self.notifications.webhook_url = if trimmed.is_empty() {
+                    None
+                } else {
+                    Some(trimmed.to_string())
+                };
+            }
             other => bail!("unknown config key '{other}'"),
         }
         self.validate()

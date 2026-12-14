@@ -78,9 +78,9 @@ impl GpuCollector {
         match sample_via_smi(ignore_pid) {
             Ok(gpus) => {
                 let degraded = if self.backend == GpuBackend::Auto {
-                    self.last_nvml_error.as_ref().map(|e| {
-                        format!("NVML unavailable ({e}); fell back to nvidia-smi")
-                    })
+                    self.last_nvml_error
+                        .as_ref()
+                        .map(|e| format!("NVML unavailable ({e}); fell back to nvidia-smi"))
                 } else {
                     None
                 };
@@ -130,13 +130,8 @@ fn sample_via_nvml(nvml: &Nvml, ignore_pid: Option<u32>) -> Result<Vec<GpuMetric
 
     for idx in 0..count {
         let dev = nvml.device_by_index(idx).map_err(|e| e.to_string())?;
-        let name = dev
-            .name()
-            .unwrap_or_else(|_| format!("NVIDIA GPU {idx}"));
-        let util_pct = dev
-            .utilization_rates()
-            .map(|u| u.gpu as f64)
-            .unwrap_or(0.0);
+        let name = dev.name().unwrap_or_else(|_| format!("NVIDIA GPU {idx}"));
+        let util_pct = dev.utilization_rates().map(|u| u.gpu as f64).unwrap_or(0.0);
         let (vram_used_mib, vram_total_mib) = dev
             .memory_info()
             .map(|m| (m.used / (1024 * 1024), m.total / (1024 * 1024)))

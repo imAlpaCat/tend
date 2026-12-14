@@ -10,10 +10,7 @@ use ratatui::widgets::{Block, BorderType, Borders, Widget};
 const SPARK_BLOCKS: [char; 8] = ['▁', '▂', '▃', '▄', '▅', '▆', '▇', '█'];
 
 /// Braille dot bitmask lookup: [col (0=left, 1=right)][row (0=top .. 3=bottom)].
-const BRAILLE_BITS: [[u8; 4]; 2] = [
-    [0x01, 0x02, 0x04, 0x40],
-    [0x08, 0x10, 0x20, 0x80],
-];
+const BRAILLE_BITS: [[u8; 4]; 2] = [[0x01, 0x02, 0x04, 0x40], [0x08, 0x10, 0x20, 0x80]];
 
 /// Render a clean fixed-width inline Unicode sparkline for values in 0..=100.
 pub fn sparkline_string(values: &[f32], width: usize) -> String {
@@ -261,7 +258,9 @@ impl Widget for BrailleAreaWidget {
         let thresh_from_bottom = ((self.threshold_pct / self.y_max).clamp(0.0, 1.0)
             * (total_sub_rows.saturating_sub(1)) as f64)
             .round() as usize;
-        let thresh_sub_y = total_sub_rows.saturating_sub(1).saturating_sub(thresh_from_bottom);
+        let thresh_sub_y = total_sub_rows
+            .saturating_sub(1)
+            .saturating_sub(thresh_from_bottom);
 
         for cx in 0..plot_w {
             let s0 = sampled[cx * 2];
@@ -278,7 +277,9 @@ impl Widget for BrailleAreaWidget {
 
                 for sub_r in 0..4 {
                     let global_sub_y = cy * 4 + sub_r;
-                    let from_bottom = total_sub_rows.saturating_sub(1).saturating_sub(global_sub_y);
+                    let from_bottom = total_sub_rows
+                        .saturating_sub(1)
+                        .saturating_sub(global_sub_y);
 
                     // Left sub-column (col 0)
                     if h0 > 0 && from_bottom < h0 {
@@ -365,8 +366,8 @@ fn resample_series(values: &[f64], pulsed: &[bool], target_len: usize) -> Vec<(f
         let hi = (lo + 1).min(values.len() - 1);
         let frac = pos - lo as f64;
         let v = values[lo] * (1.0 - frac) + values[hi] * frac;
-        let p = pulsed.get(lo).copied().unwrap_or(false)
-            || pulsed.get(hi).copied().unwrap_or(false);
+        let p =
+            pulsed.get(lo).copied().unwrap_or(false) || pulsed.get(hi).copied().unwrap_or(false);
         out.push((v, p));
     }
     out

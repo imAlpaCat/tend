@@ -3,7 +3,14 @@ use tend::policy::{PolicyAction, PolicyEngine, PulseKind};
 use tend::protocol::{DaemonState, GpuMetrics, SystemMetrics};
 use tend::ringbuf::HistoryStore;
 
-fn make_metrics(ts: i64, cpu: f64, mem: f64, gpu: f64, ext_procs: u32, temp_c: u32) -> SystemMetrics {
+fn make_metrics(
+    ts: i64,
+    cpu: f64,
+    mem: f64,
+    gpu: f64,
+    ext_procs: u32,
+    temp_c: u32,
+) -> SystemMetrics {
     SystemMetrics {
         timestamp_unix: ts,
         cpu_pct: cpu,
@@ -41,12 +48,18 @@ fn pai_dsw_default_idle_triggers_minimal_cpu_pulse_and_resets_window() {
 
     // 1. Debounce period (30s): should stay ACTIVE before 30s passes.
     let m_idle = make_metrics(ts, 1.5, 6.0, 0.0, 0, 34);
-    assert_eq!(engine.evaluate(&m_idle, 10, ts, &mut history), PolicyAction::None);
+    assert_eq!(
+        engine.evaluate(&m_idle, 10, ts, &mut history),
+        PolicyAction::None
+    );
     assert_eq!(engine.state(), DaemonState::Active);
 
     ts += 20;
     let m_idle = make_metrics(ts, 1.5, 6.0, 0.0, 0, 34);
-    assert_eq!(engine.evaluate(&m_idle, 20, ts, &mut history), PolicyAction::None);
+    assert_eq!(
+        engine.evaluate(&m_idle, 20, ts, &mut history),
+        PolicyAction::None
+    );
     assert_eq!(engine.state(), DaemonState::IdleWatch);
 
     // 2. Advance to 70% (336m) -> AT_RISK.
@@ -121,7 +134,10 @@ fn pause_blocks_pulses_until_resumed_or_timed_expiry() {
     // Even past trigger_at (450s), paused state must NOT fire a pulse.
     ts += 60;
     let m_idle = make_metrics(ts, 1.0, 5.0, 0.0, 0, 33);
-    assert_eq!(engine.evaluate(&m_idle, 500, ts, &mut history), PolicyAction::None);
+    assert_eq!(
+        engine.evaluate(&m_idle, 500, ts, &mut history),
+        PolicyAction::None
+    );
     assert_eq!(engine.state(), DaemonState::Paused);
 
     // Once pause duration (120s) expires, guard auto-resumes and triggers pulse on next idle eval.

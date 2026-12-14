@@ -131,8 +131,7 @@ pub fn run_gpu_pulse(
         let cu_mem_free: Symbol<unsafe extern "C" fn(CuDevicePtr) -> CuResult> =
             lib.get(b"cuMemFree_v2\0")?;
         let cu_launch: Symbol<CuLaunchKernelFn> = lib.get(b"cuLaunchKernel\0")?;
-        let cu_sync: Symbol<unsafe extern "C" fn() -> CuResult> =
-            lib.get(b"cuCtxSynchronize\0")?;
+        let cu_sync: Symbol<unsafe extern "C" fn() -> CuResult> = lib.get(b"cuCtxSynchronize\0")?;
 
         check_cu(cu_init(0), "cuInit")?;
 

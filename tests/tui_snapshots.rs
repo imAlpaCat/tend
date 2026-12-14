@@ -56,12 +56,20 @@ fn editorial_calm_overview_renders_cleanly_at_120x35_and_80x24_with_no_lease_or_
     assert!(small_text.contains("CPU"));
     assert!(small_text.contains("GPU"));
 
-    // Telemetry Tab (Braille charts)
+    // Telemetry Tab (btop/nvtop-style framed Braille area charts)
     ui.tab = ActiveTab::Telemetry;
     term.draw(|f| render_app(f, &snap, &history, &events, &ui, &theme))
         .unwrap();
     let tel_text = buffer_to_text(&term);
-    assert!(tel_text.contains("TELEMETRY WINDOW"));
+    assert!(tel_text.contains("WINDOW [1h]"));
+    assert!(tel_text.contains("╭"));
+    assert!(tel_text.contains("╰"));
+    assert!(tel_text.contains("100%│"));
+    assert!(tel_text.contains("-60m"));
+    assert!(tel_text.contains("now"));
+    if std::env::var_os("PRINT_TUI_SNAPSHOT").is_some() {
+        eprintln!("\n=== TELEMETRY 120x35 ===\n{tel_text}");
+    }
 
     // Events Tab
     ui.tab = ActiveTab::Events;

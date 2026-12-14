@@ -1,7 +1,7 @@
 use crate::config::format_duration_compact;
 use crate::protocol::{DaemonSnapshot, DaemonState, DecisionEvent, HistoryResponse};
 use crate::tui::theme::Theme;
-use crate::tui::widgets::{render_braille_chart, render_idle_ruler, sparkline_string};
+use crate::tui::widgets::{render_framed_braille_panel, render_idle_ruler, sparkline_string};
 use chrono::{Local, TimeZone};
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Direction, Layout, Rect};
@@ -149,22 +149,36 @@ fn render_header(
         (ActiveTab::Telemetry, "2", "Telemetry"),
         (ActiveTab::Events, "3", "Events"),
     ];
-    let right_len: usize = 34;
-    let pad = (area.width as usize).saturating_sub(left_str.len() + right_len);
 
+    let mut tab_spans: Vec<Span> = Vec::new();
+    let mut right_len: usize = 0;
+    for (idx, (tab, num, label)) in tabs.iter().enumerate() {
+        if idx > 0 {
+            tab_spans.push(Span::raw("  "));
+            right_len += 2;
+        }
+        let text = if ui.tab == *tab {
+            format!("[{num}] {label}")
+        } else {
+            format!("{num} {label}")
+        };
+        right_len += text.len();
+        let style = if ui.tab == *tab {
+            theme.bold()
+        } else {
+            theme.muted()
+        };
+        tab_spans.push(Span::styled(text, style));
+    }
+
+    let pad = (area.width as usize).saturating_sub(left_str.len() + right_len);
     let mut spans = vec![
         Span::styled("tend ", theme.bold()),
         Span::styled(format!("{}   ", snap.version), theme.muted()),
         Span::styled(snap.hostname.clone(), theme.muted()),
         Span::raw(" ".repeat(pad)),
     ];
-    for (tab, num, label) in tabs {
-        if ui.tab == tab {
-            spans.push(Span::styled(format!("[{num}] {label}   "), theme.bold()));
-        } else {
-            spans.push(Span::styled(format!(" {num}  {label}   "), theme.muted()));
-        }
-    }
+    spans.extend(tab_spans);
 
     let hairline = "─".repeat(area.width as usize);
     let para = Paragraph::new(vec![
@@ -427,7 +441,7 @@ fn render_overview_compact(
     f.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), area);
 }
 
-/// Tab [2] Telemetry: High-resolution Braille curves for 15m / 1h / 6h / 24h.
+/// Tab [2] Telemetry: btop/nvtop-style rounded frames with sub-pixel Braille filled area graphs.
 fn render_telemetry(
     f: &mut Frame,
     area: Rect,
@@ -436,77 +450,147 @@ fn render_telemetry(
     ui: &UiState,
     theme: &Theme,
 ) {
-    let chunks = Layout::default()
+    let outer = Layout::default()
         .direction(Direction::Vertical)
-        .constraints([
-            Constraint::Length(2),
-            Constraint::Ratio(1, 3),
-            Constraint::Ratio(1, 3),
-            Constraint::Ratio(1, 3),
-        ])
+        .constraints([Constraint::Length(2), Constraint::Min(12)])
         .split(area);
 
     let win_bar = Line::from(vec![
-        Span::styled("TELEMETRY WINDOW  ", theme.muted()),
+        Span::styled("WINDOW ", theme.muted()),
         Span::styled(format!("[{}]", ui.history_window.label()), theme.bold()),
         Span::styled(
             format!(
-                "   samples: {}   (press 'h' to cycle 15m / 1h / 6h / 24h · dashed = idle threshold)",
+                "  ·  {} samples  ·  press 'h' to cycle 15m / 1h / 6h / 24h  ·  dotted = idle limit",
                 history.points.len()
             ),
             theme.muted(),
         ),
     ]);
-    f.render_widget(Paragraph::new(vec![Line::raw(""), win_bar]), chunks[0]);
+    f.render_widget(Paragraph::new(vec![Line::raw(""), win_bar]), outer[0]);
 
-    render_braille_chart(
-        f,
-        chunks[1],
-        "CPU",
-        &format!(
-            "{:4.1}% ({:.2}/{:.1} cores)",
-            snap.metrics.cpu_pct, snap.metrics.cpu_used_cores, snap.metrics.cpu_quota_cores
-        ),
-        history.cpu_threshold_pct,
-        &history.points,
-        |p| p.cpu_pct as f64,
-        theme.watch,
-        theme,
+    let body = outer[1];
+    let win_lbl = ui.history_window.label();
+
+    let cpu_sub = format!(
+        "{:.1}% ({:.1}/{:.0}c)",
+        snap.metrics.cpu_pct, snap.metrics.cpu_used_cores, snap.metrics.cpu_quota_cores
     );
-
     let mem_g = snap.metrics.mem_used_bytes as f64 / (1024.0 * 1024.0 * 1024.0);
     let mem_t = snap.metrics.mem_limit_bytes as f64 / (1024.0 * 1024.0 * 1024.0);
-    render_braille_chart(
-        f,
-        chunks[2],
-        "MEM",
-        &format!("{:4.1}% ({mem_g:.1}/{mem_t:.1} GiB)", snap.metrics.mem_pct),
-        history.mem_threshold_pct,
-        &history.points,
-        |p| p.mem_pct as f64,
-        theme.active,
-        theme,
-    );
-
-    let gpu_label = if let Some(g) = snap.metrics.gpus.first() {
+    let mem_sub = format!("{:.1}% ({mem_g:.1}/{mem_t:.0}G)", snap.metrics.mem_pct);
+    let gpu_sub = if let Some(g) = snap.metrics.gpus.first() {
+        let pwr = match (g.power_w, g.power_limit_w) {
+            (Some(w), Some(lim)) => format!(" · {w:.0}/{lim:.0}W"),
+            (Some(w), None) => format!(" · {w:.0}W"),
+            _ => String::new(),
+        };
         format!(
-            "{:4.1}% ({} / {} MiB · {}°C)",
-            g.util_pct, g.vram_used_mib, g.vram_total_mib, g.temp_c
+            "{:.1}% · {}/{} MiB · {}°C{pwr} · {}",
+            g.util_pct, g.vram_used_mib, g.vram_total_mib, g.temp_c, g.name
         )
     } else {
-        "n/a".to_string()
+        "no NVIDIA GPU detected".to_string()
     };
-    render_braille_chart(
-        f,
-        chunks[3],
-        "GPU",
-        &gpu_label,
-        history.gpu_threshold_pct,
-        &history.points,
-        |p| p.gpu_pct as f64,
-        theme.pulse,
-        theme,
-    );
+
+    // Wide layout (>= 96 cols): btop/nvtop split — CPU & MEM side-by-side on top (with 1-col gutter), full-width GPU below.
+    // Narrow layout: 3 clean stacked rounded panels.
+    if body.width >= 96 && body.height >= 14 {
+        let rows = Layout::default()
+            .direction(Direction::Vertical)
+            .constraints([Constraint::Percentage(48), Constraint::Percentage(52)])
+            .split(body);
+        let top_cols = Layout::default()
+            .direction(Direction::Horizontal)
+            .constraints([
+                Constraint::Fill(1),
+                Constraint::Length(1),
+                Constraint::Fill(1),
+            ])
+            .split(rows[0]);
+
+        render_framed_braille_panel(
+            f,
+            top_cols[0],
+            "CPU",
+            &cpu_sub,
+            history.cpu_threshold_pct,
+            win_lbl,
+            &history.points,
+            |p| p.cpu_pct as f64,
+            theme.watch,
+            theme,
+        );
+        render_framed_braille_panel(
+            f,
+            top_cols[2],
+            "MEM",
+            &mem_sub,
+            history.mem_threshold_pct,
+            win_lbl,
+            &history.points,
+            |p| p.mem_pct as f64,
+            theme.active,
+            theme,
+        );
+        render_framed_braille_panel(
+            f,
+            rows[1],
+            "GPU 0",
+            &gpu_sub,
+            history.gpu_threshold_pct,
+            win_lbl,
+            &history.points,
+            |p| p.gpu_pct as f64,
+            theme.pulse,
+            theme,
+        );
+    } else {
+        let rows = Layout::default()
+            .direction(Direction::Vertical)
+            .constraints([
+                Constraint::Ratio(1, 3),
+                Constraint::Ratio(1, 3),
+                Constraint::Ratio(1, 3),
+            ])
+            .split(body);
+
+        render_framed_braille_panel(
+            f,
+            rows[0],
+            "CPU",
+            &cpu_sub,
+            history.cpu_threshold_pct,
+            win_lbl,
+            &history.points,
+            |p| p.cpu_pct as f64,
+            theme.watch,
+            theme,
+        );
+        render_framed_braille_panel(
+            f,
+            rows[1],
+            "MEM",
+            &mem_sub,
+            history.mem_threshold_pct,
+            win_lbl,
+            &history.points,
+            |p| p.mem_pct as f64,
+            theme.active,
+            theme,
+        );
+        render_framed_braille_panel(
+            f,
+            rows[2],
+            "GPU 0",
+            &gpu_sub,
+            history.gpu_threshold_pct,
+            win_lbl,
+            &history.points,
+            |p| p.gpu_pct as f64,
+            theme.pulse,
+            theme,
+        );
+    }
 }
 
 /// Tab [3] Events: Scrollable explainable decision audit log.

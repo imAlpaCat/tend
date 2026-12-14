@@ -41,8 +41,9 @@ jobs:
 
       - name: Install Zig & cargo-zigbuild
         run: |
-          pip3 install --user cargo-zigbuild ziglang
-          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          python3 -m venv "$RUNNER_TEMP/zigbuild-venv"
+          "$RUNNER_TEMP/zigbuild-venv/bin/pip" install --no-cache-dir cargo-zigbuild ziglang
+          echo "$RUNNER_TEMP/zigbuild-venv/bin" >> "$GITHUB_PATH"
 
       - uses: Swatinem/rust-cache@v2
         with:
